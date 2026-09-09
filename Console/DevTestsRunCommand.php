@@ -18,6 +18,8 @@ use CleatSquad\ParallelTestsPlus\Model\PassthruProcessRunner;
 use CleatSquad\ParallelTestsPlus\Model\ProcessRunnerInterface;
 use Magento\Developer\Console\Command\DevTestsRunCommand as OriginalCommand;
 use Magento\Framework\Console\Cli;
+use ReflectionException;
+use ReflectionProperty;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -28,14 +30,69 @@ use Symfony\Component\Console\Output\OutputInterface;
 class DevTestsRunCommand extends OriginalCommand
 {
     /**
-     * Maps phpunit test names to directory and target name
+     * Last-resort copy of Magento\Developer\Console\Command\DevTestsRunCommand::$commands,
+     * used only if that private property can no longer be read via reflection (i.e. Magento
+     * renamed or restructured it in a way {@see mirrorCoreTestInfo()} doesn't recognize).
+     * Not kept in sync automatically - if this fallback is ever hit, treat it as a compatibility
+     * bug and update it to match the new Magento version.
+     *
+     * @var array
+     */
+    private const FALLBACK_COMMANDS = [
+        'unit'                  => ['../tests/unit', ''],
+        'unit-static'           => ['../tests/static/framework/tests/unit', ''],
+        'unit-integration'      => ['../tests/integration/framework/tests/unit', ''],
+        'integration'           => ['../tests/integration', ''],
+        'integration-integrity' => ['../tests/integration', ' testsuite/Magento/Test/Integrity'],
+        'static-default'        => ['../tests/static', ''],
+        'static-legacy'         => ['../tests/static', ' testsuite/Magento/Test/Legacy'],
+        'static-integration-js' => ['../tests/static', ' testsuite/Magento/Test/Js/Exemplar'],
+    ];
+
+    /**
+     * Last-resort copy of Magento\Developer\Console\Command\DevTestsRunCommand::$types.
+     * See {@see self::FALLBACK_COMMANDS}.
+     *
+     * @var array
+     */
+    private const FALLBACK_TYPES = [
+        'all'             => [
+            'unit',
+            'unit-static',
+            'unit-integration',
+            'integration',
+            'integration-integrity',
+            'static-default',
+            'static-legacy',
+            'static-integration-js',
+        ],
+        'unit'            => ['unit', 'unit-static', 'unit-integration'],
+        'integration'     => ['integration'],
+        'integration-all' => ['integration', 'integration-integrity'],
+        'static'          => ['static-default'],
+        'static-all'      => ['static-default', 'static-legacy', 'static-integration-js'],
+        'integrity'       => ['static-default', 'static-legacy', 'integration-integrity'],
+        'legacy'          => ['static-legacy'],
+        'default'         => [
+            'unit',
+            'unit-static',
+            'unit-integration',
+            'integration',
+            'static-default',
+        ],
+    ];
+
+    /**
+     * Maps phpunit test names to directory and target name.
+     * Mirrored from the core command at configure() time; see {@see mirrorCoreTestInfo()}.
      *
      * @var array
      */
     protected array $commands = [];
 
     /**
-     * Maps types (from user input) to phpunit test names
+     * Maps types (from user input) to phpunit test names.
+     * Mirrored from the core command at configure() time; see {@see mirrorCoreTestInfo()}.
      *
      * @var array
      */
@@ -82,8 +139,8 @@ class DevTestsRunCommand extends OriginalCommand
      */
     protected function configure()
     {
-        $this->setupTestInfo();
         parent::configure();
+        $this->mirrorCoreTestInfo();
 
         $this->addOption(
             self::INPUT_ARG_PROCESSES,
@@ -219,38 +276,42 @@ class DevTestsRunCommand extends OriginalCommand
     }
 
     /**
-     * Initialize test mapping arrays.
-     * Mirrors Magento’s native logic.
+     * Read the core command's $commands/$types instead of duplicating them.
+     *
+     * Magento\Developer\Console\Command\DevTestsRunCommand::setupTestInfo() has already run by
+     * now (called from parent::configure()) and populated its own private $commands/$types on
+     * this same instance. Reading them via reflection - rather than keeping a hand-copied
+     * duplicate - means this command automatically follows any change the core makes to its test
+     * suite mapping (new suite, changed path, ...), instead of silently going stale.
+     *
+     * Falls back to a last-resort static copy only if the core property can no longer be found,
+     * i.e. Magento restructured the command in a way this reflection no longer recognizes.
      */
-    private function setupTestInfo(): void
+    private function mirrorCoreTestInfo(): void
     {
-        $this->commands = [
-            'unit'                  => ['../tests/unit', ''],
-            'unit-static'           => ['../tests/static/framework/tests/unit', ''],
-            'unit-integration'      => ['../tests/integration/framework/tests/unit', ''],
-            'integration'           => ['../tests/integration', ''],
-            'integration-integrity' => ['../tests/integration', ' testsuite/Magento/Test/Integrity'],
-            'static-default'        => ['../tests/static', ''],
-            'static-legacy'         => ['../tests/static', ' testsuite/Magento/Test/Legacy'],
-            'static-integration-js' => ['../tests/static', ' testsuite/Magento/Test/Js/Exemplar'],
-        ];
+        try {
+            $this->commands = $this->readCoreProperty('commands');
+            $this->types = $this->readCoreProperty('types');
+        } catch (ReflectionException) {
+            $this->commands = self::FALLBACK_COMMANDS;
+            $this->types = self::FALLBACK_TYPES;
+        }
+    }
 
-        $this->types = [
-            'all'             => array_keys($this->commands),
-            'unit'            => ['unit', 'unit-static', 'unit-integration'],
-            'integration'     => ['integration'],
-            'integration-all' => ['integration', 'integration-integrity'],
-            'static'          => ['static-default'],
-            'static-all'      => ['static-default', 'static-legacy', 'static-integration-js'],
-            'integrity'       => ['static-default', 'static-legacy', 'integration-integrity'],
-            'legacy'          => ['static-legacy'],
-            'default'         => [
-                'unit',
-                'unit-static',
-                'unit-integration',
-                'integration',
-                'static-default',
-            ],
-        ];
+    /**
+     * @return array
+     * @throws ReflectionException If the property doesn't exist or isn't a populated array.
+     */
+    private function readCoreProperty(string $propertyName): array
+    {
+        $property = new ReflectionProperty(OriginalCommand::class, $propertyName);
+        $property->setAccessible(true);
+        $value = $property->getValue($this);
+        if (!is_array($value) || $value === []) {
+            throw new ReflectionException(
+                sprintf('%s::$%s is not a populated array', OriginalCommand::class, $propertyName)
+            );
+        }
+        return $value;
     }
 }
