@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace CleatSquad\ParallelTestsPlus\Test\Unit\Console;
 
 use CleatSquad\ParallelTestsPlus\Console\DevTestsRunCommand;
+use CleatSquad\ParallelTestsPlus\Test\Unit\Fixture\FakeDbIsolationManager;
 use CleatSquad\ParallelTestsPlus\Test\Unit\Fixture\FakeProcessRunner;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -21,12 +22,15 @@ use Symfony\Component\Console\Tester\CommandTester;
  */
 class DevTestsRunCommandTest extends TestCase
 {
-    private function createCommandTester(int $processExitCode = 0): array
-    {
+    private function createCommandTester(
+        int $processExitCode = 0,
+        ?FakeDbIsolationManager $dbIsolationManager = null
+    ): array {
         $processRunner = new FakeProcessRunner($processExitCode);
-        $command = new DevTestsRunCommand($processRunner);
+        $dbIsolationManager ??= new FakeDbIsolationManager();
+        $command = new DevTestsRunCommand($processRunner, $dbIsolationManager);
 
-        return [new CommandTester($command), $processRunner];
+        return [new CommandTester($command), $processRunner, $dbIsolationManager];
     }
 
     public function testInvalidTestType()
@@ -185,5 +189,86 @@ class DevTestsRunCommandTest extends TestCase
             $this->assertStringContainsString('bin/paratest', $call['command']);
             $this->assertDirectoryExists($call['workingDirectory']);
         }
+    }
+
+    public function testIsolateDbFlagIsIgnoredWithoutMultipleProcesses()
+    {
+        $dbIsolationManager = new FakeDbIsolationManager(applicable: true);
+        [$commandTester] = $this->createCommandTester(0, $dbIsolationManager);
+
+        $commandTester->execute([
+            DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
+            '--' . DevTestsRunCommand::INPUT_OPT_ISOLATE_DB => true,
+        ]);
+
+        $this->assertFalse(
+            $dbIsolationManager->prepared,
+            'DB isolation must not run with a single process, regardless of --isolate-db'
+        );
+    }
+
+    public function testIsolateDbFlagIgnoredWithoutTheFlag()
+    {
+        $dbIsolationManager = new FakeDbIsolationManager(applicable: true);
+        [$commandTester] = $this->createCommandTester(0, $dbIsolationManager);
+
+        $commandTester->execute([
+            DevTestsRunCommand::INPUT_ARG_TYPE => 'integration',
+            '--' . DevTestsRunCommand::INPUT_ARG_PROCESSES => '4',
+        ]);
+
+        $this->assertFalse(
+            $dbIsolationManager->prepared,
+            'DB isolation must only run when --isolate-db is explicitly passed'
+        );
+    }
+
+    public function testIsolateDbPreparesAndCleansUpAroundTheRun()
+    {
+        $dbIsolationManager = new FakeDbIsolationManager(applicable: true);
+        [$commandTester] = $this->createCommandTester(0, $dbIsolationManager);
+
+        $commandTester->execute([
+            DevTestsRunCommand::INPUT_ARG_TYPE => 'integration',
+            '--' . DevTestsRunCommand::INPUT_ARG_PROCESSES => '4',
+            '--' . DevTestsRunCommand::INPUT_OPT_ISOLATE_DB => true,
+        ]);
+
+        $this->assertTrue($dbIsolationManager->prepared);
+        $this->assertTrue($dbIsolationManager->cleanedUp);
+        $this->assertSame(4, $dbIsolationManager->lastPrepareArgs['processes']);
+        $this->assertStringContainsString(
+            'install-config-mysql.php',
+            $dbIsolationManager->lastPrepareArgs['configPath']
+        );
+    }
+
+    public function testIsolateDbCleansUpEvenWhenTestsFail()
+    {
+        $dbIsolationManager = new FakeDbIsolationManager(applicable: true);
+        [$commandTester] = $this->createCommandTester(255, $dbIsolationManager);
+
+        $commandTester->execute([
+            DevTestsRunCommand::INPUT_ARG_TYPE => 'integration',
+            '--' . DevTestsRunCommand::INPUT_ARG_PROCESSES => '4',
+            '--' . DevTestsRunCommand::INPUT_OPT_ISOLATE_DB => true,
+        ]);
+
+        $this->assertTrue($dbIsolationManager->cleanedUp, 'Cleanup must run even when the test suite fails');
+    }
+
+    public function testIsolateDbNotApplicableForNonIntegrationTypes()
+    {
+        $dbIsolationManager = new FakeDbIsolationManager(applicable: false);
+        [$commandTester] = $this->createCommandTester(0, $dbIsolationManager);
+
+        $commandTester->execute([
+            DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
+            '--' . DevTestsRunCommand::INPUT_ARG_PROCESSES => '4',
+            '--' . DevTestsRunCommand::INPUT_OPT_ISOLATE_DB => true,
+        ]);
+
+        $this->assertFalse($dbIsolationManager->prepared);
+        $this->assertFalse($dbIsolationManager->cleanedUp);
     }
 }

@@ -11,6 +11,9 @@ declare(strict_types=1);
 
 namespace CleatSquad\ParallelTestsPlus\Console;
 
+use CleatSquad\ParallelTestsPlus\Model\DbIsolation\DbIsolationManagerInterface;
+use CleatSquad\ParallelTestsPlus\Model\DbIsolation\IntegrationDbIsolationManager;
+use CleatSquad\ParallelTestsPlus\Model\DbIsolation\PdoDatabaseProvisioner;
 use CleatSquad\ParallelTestsPlus\Model\PassthruProcessRunner;
 use CleatSquad\ParallelTestsPlus\Model\ProcessRunnerInterface;
 use Magento\Developer\Console\Command\DevTestsRunCommand as OriginalCommand;
@@ -48,15 +51,29 @@ class DevTestsRunCommand extends OriginalCommand
      */
     public const INPUT_ARG_RUNNER = 'runner';
 
+    /**
+     * input isolate-db flag
+     */
+    public const INPUT_OPT_ISOLATE_DB = 'isolate-db';
+
     private ProcessRunnerInterface $processRunner;
+
+    private DbIsolationManagerInterface $dbIsolationManager;
 
     /**
      * @param ProcessRunnerInterface|null $processRunner
+     * @param DbIsolationManagerInterface|null $dbIsolationManager
      * @param string|null $name
      */
-    public function __construct(?ProcessRunnerInterface $processRunner = null, ?string $name = null)
-    {
+    public function __construct(
+        ?ProcessRunnerInterface $processRunner = null,
+        ?DbIsolationManagerInterface $dbIsolationManager = null,
+        ?string $name = null
+    ) {
         $this->processRunner = $processRunner ?? new PassthruProcessRunner();
+        $this->dbIsolationManager = $dbIsolationManager ?? new IntegrationDbIsolationManager(
+            new PdoDatabaseProvisioner()
+        );
         parent::__construct($name);
     }
 
@@ -82,6 +99,16 @@ class DevTestsRunCommand extends OriginalCommand
             InputOption::VALUE_OPTIONAL,
             'ParaTest runner (WrapperRunner recommended).',
             'WrapperRunner'
+        );
+
+        $this->addOption(
+            self::INPUT_OPT_ISOLATE_DB,
+            null,
+            InputOption::VALUE_NONE,
+            'Provision one isolated MySQL database per ParaTest worker for the integration suite '
+            . '(requires --processes > 1). Databases are created as "<db-name>_<worker>" '
+            . '(CREATE DATABASE IF NOT EXISTS - existing databases are never modified or dropped). '
+            . 'install-config-mysql.php is backed up and restored automatically after the run.'
         );
     }
 
@@ -109,38 +136,56 @@ class DevTestsRunCommand extends OriginalCommand
 
         $failures = [];
         $runCommands = $this->types[$type];
-        foreach ($runCommands as $key) {
-            [$dir, $options] = $this->commands[$key];
-            $dirName = realpath(BP . '/dev/tests/' . $dir);
-            if ($dirName === false) {
-                $output->writeln('<error>Test directory not found: ' . BP . '/dev/tests/' . $dir . '</error>');
-                $failures[] = 'missing directory: ' . $dir;
-                continue;
-            }
-            // Build ParaTest command
-            $command = sprintf(
-                '%s %s/%s/bin/paratest --runner %s --processes %d',
-                PHP_BINARY,
-                BP,
-                $vendorDir,
-                escapeshellarg($runner),
+
+        $isolateDb = (bool)$input->getOption(self::INPUT_OPT_ISOLATE_DB);
+        $dbIsolationActive = $isolateDb && $this->dbIsolationManager->isApplicable($runCommands, $processes);
+        if ($dbIsolationActive) {
+            $configPath = BP . '/dev/tests/integration/etc/install-config-mysql.php';
+            $output->writeln(sprintf(
+                '<info>Provisioning %d isolated integration test database(s)...</info>',
                 $processes
-            );
-            if ($options) {
-                $command .= ' ' . $options;
+            ));
+            $this->dbIsolationManager->prepare($configPath, $processes);
+        }
+
+        try {
+            foreach ($runCommands as $key) {
+                [$dir, $options] = $this->commands[$key];
+                $dirName = realpath(BP . '/dev/tests/' . $dir);
+                if ($dirName === false) {
+                    $output->writeln('<error>Test directory not found: ' . BP . '/dev/tests/' . $dir . '</error>');
+                    $failures[] = 'missing directory: ' . $dir;
+                    continue;
+                }
+                // Build ParaTest command
+                $command = sprintf(
+                    '%s %s/%s/bin/paratest --runner %s --processes %d',
+                    PHP_BINARY,
+                    BP,
+                    $vendorDir,
+                    escapeshellarg($runner),
+                    $processes
+                );
+                if ($options) {
+                    $command .= ' ' . $options;
+                }
+                $commandArguments = $input->getOption(self::INPUT_OPT_COMMAND_ARGUMENTS);
+                if (!empty($commandArguments)) {
+                    $command .= ' ' . $commandArguments;
+                }
+                $this->logCommand($output, $dirName, $command);
+                // $commandArguments is passed through unescaped, same as Magento's native
+                // dev:tests:run: it is meant to carry multiple shell tokens (e.g. "--filter=Foo bar.php"),
+                // so escaping the whole string would break that. This command is a local dev CLI tool
+                // invoked directly by the developer, not fed untrusted input from a remote caller.
+                $returnVal = $this->processRunner->run($command, $dirName);
+                if ($returnVal !== 0) {
+                    $failures[] = $command;
+                }
             }
-            $commandArguments = $input->getOption(self::INPUT_OPT_COMMAND_ARGUMENTS);
-            if (!empty($commandArguments)) {
-                $command .= ' ' . $commandArguments;
-            }
-            $this->logCommand($output, $dirName, $command);
-            // $commandArguments is passed through unescaped, same as Magento's native
-            // dev:tests:run: it is meant to carry multiple shell tokens (e.g. "--filter=Foo bar.php"),
-            // so escaping the whole string would break that. This command is a local dev CLI tool
-            // invoked directly by the developer, not fed untrusted input from a remote caller.
-            $returnVal = $this->processRunner->run($command, $dirName);
-            if ($returnVal !== 0) {
-                $failures[] = $command;
+        } finally {
+            if ($dbIsolationActive) {
+                $this->dbIsolationManager->cleanup();
             }
         }
         return $this->renderResult($output, $failures, count($runCommands));

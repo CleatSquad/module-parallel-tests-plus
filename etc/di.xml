@@ -14,4 +14,8 @@
                 type="CleatSquad\ParallelTestsPlus\Console\DevTestsRunCommand"/>
     <preference for="CleatSquad\ParallelTestsPlus\Model\ProcessRunnerInterface"
                 type="CleatSquad\ParallelTestsPlus\Model\PassthruProcessRunner"/>
+    <preference for="CleatSquad\ParallelTestsPlus\Model\DbIsolation\DatabaseProvisionerInterface"
+                type="CleatSquad\ParallelTestsPlus\Model\DbIsolation\PdoDatabaseProvisioner"/>
+    <preference for="CleatSquad\ParallelTestsPlus\Model\DbIsolation\DbIsolationManagerInterface"
+                type="CleatSquad\ParallelTestsPlus\Model\DbIsolation\IntegrationDbIsolationManager"/>
 </config>
