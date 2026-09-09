@@ -14,6 +14,8 @@ namespace CleatSquad\ParallelTestsPlus\Console;
 use CleatSquad\ParallelTestsPlus\Model\DbIsolation\DbIsolationManagerInterface;
 use CleatSquad\ParallelTestsPlus\Model\DbIsolation\IntegrationDbIsolationManager;
 use CleatSquad\ParallelTestsPlus\Model\DbIsolation\PdoDatabaseProvisioner;
+use CleatSquad\ParallelTestsPlus\Model\ParatestCompatibilityChecker;
+use CleatSquad\ParallelTestsPlus\Model\ParatestCompatibilityCheckerInterface;
 use CleatSquad\ParallelTestsPlus\Model\PassthruProcessRunner;
 use CleatSquad\ParallelTestsPlus\Model\ProcessRunnerInterface;
 use Magento\Developer\Console\Command\DevTestsRunCommand as OriginalCommand;
@@ -117,20 +119,25 @@ class DevTestsRunCommand extends OriginalCommand
 
     private DbIsolationManagerInterface $dbIsolationManager;
 
+    private ParatestCompatibilityCheckerInterface $compatibilityChecker;
+
     /**
      * @param ProcessRunnerInterface|null $processRunner
      * @param DbIsolationManagerInterface|null $dbIsolationManager
+     * @param ParatestCompatibilityCheckerInterface|null $compatibilityChecker
      * @param string|null $name
      */
     public function __construct(
         ?ProcessRunnerInterface $processRunner = null,
         ?DbIsolationManagerInterface $dbIsolationManager = null,
+        ?ParatestCompatibilityCheckerInterface $compatibilityChecker = null,
         ?string $name = null
     ) {
         $this->processRunner = $processRunner ?? new PassthruProcessRunner();
         $this->dbIsolationManager = $dbIsolationManager ?? new IntegrationDbIsolationManager(
             new PdoDatabaseProvisioner()
         );
+        $this->compatibilityChecker = $compatibilityChecker ?? new ParatestCompatibilityChecker();
         parent::__construct($name);
     }
 
@@ -187,6 +194,11 @@ class DevTestsRunCommand extends OriginalCommand
                 'Invalid type: "' . $type . '". Available types: ' . implode(', ', array_keys($this->types))
             );
             return Cli::RETURN_FAILURE;
+        }
+
+        $compatibilityWarning = $this->compatibilityChecker->check();
+        if ($compatibilityWarning !== null) {
+            $output->writeln('<comment>Warning: ' . $compatibilityWarning . '</comment>');
         }
 
         $vendorDir = require BP . '/app/etc/vendor_path.php';

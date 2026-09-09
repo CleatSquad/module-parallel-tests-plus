@@ -145,6 +145,16 @@ unreachable host), the run aborts **before** touching
 no-op for `unit`, `static` and other types, which don't share mutable state
 and are already safe to parallelize.
 
+### ParaTest / PHPUnit version compatibility
+
+`brianium/paratest` is required as `^6.0 || ^7.4` (rather than a single
+range) so Composer's solver can pick whichever major is compatible with the
+`phpunit/phpunit` version already constrained by your project (paratest
+`^6.0` needs phpunit `^9.0`; paratest `^7.x` needs phpunit `^10.0 || ^11.0 ||
+^12.0`). Every run also checks the versions that actually got installed and
+prints a warning if they're a known-incompatible pair, instead of letting it
+fail with a confusing PHPUnit/ParaTest bootstrap error.
+
 ---
 
 ## 🤝 Support & Contributions

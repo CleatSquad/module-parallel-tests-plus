@@ -13,6 +13,7 @@ namespace CleatSquad\ParallelTestsPlus\Test\Unit\Console;
 
 use CleatSquad\ParallelTestsPlus\Console\DevTestsRunCommand;
 use CleatSquad\ParallelTestsPlus\Test\Unit\Fixture\FakeDbIsolationManager;
+use CleatSquad\ParallelTestsPlus\Test\Unit\Fixture\FakeParatestCompatibilityChecker;
 use CleatSquad\ParallelTestsPlus\Test\Unit\Fixture\FakeProcessRunner;
 use Magento\Developer\Console\Command\DevTestsRunCommand as OriginalCommand;
 use PHPUnit\Framework\TestCase;
@@ -26,11 +27,13 @@ class DevTestsRunCommandTest extends TestCase
 {
     private function createCommandTester(
         int $processExitCode = 0,
-        ?FakeDbIsolationManager $dbIsolationManager = null
+        ?FakeDbIsolationManager $dbIsolationManager = null,
+        ?FakeParatestCompatibilityChecker $compatibilityChecker = null
     ): array {
         $processRunner = new FakeProcessRunner($processExitCode);
         $dbIsolationManager ??= new FakeDbIsolationManager();
-        $command = new DevTestsRunCommand($processRunner, $dbIsolationManager);
+        $compatibilityChecker ??= new FakeParatestCompatibilityChecker();
+        $command = new DevTestsRunCommand($processRunner, $dbIsolationManager, $compatibilityChecker);
 
         return [new CommandTester($command), $processRunner, $dbIsolationManager];
     }
@@ -306,5 +309,27 @@ class DevTestsRunCommandTest extends TestCase
         $property = new ReflectionProperty(DevTestsRunCommand::class, $propertyName);
         $property->setAccessible(true);
         return $property->getValue($command);
+    }
+
+    public function testCompatibilityWarningIsSurfacedWhenReported()
+    {
+        $compatibilityChecker = new FakeParatestCompatibilityChecker('paratest/phpunit mismatch detected');
+        [$commandTester] = $this->createCommandTester(0, null, $compatibilityChecker);
+
+        $commandTester->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'unit']);
+
+        $this->assertStringContainsString(
+            'paratest/phpunit mismatch detected',
+            $commandTester->getDisplay()
+        );
+    }
+
+    public function testNoCompatibilityWarningIsPrintedWhenVersionsAreFine()
+    {
+        [$commandTester] = $this->createCommandTester(0, null, new FakeParatestCompatibilityChecker(null));
+
+        $commandTester->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'unit']);
+
+        $this->assertStringNotContainsString('Warning:', $commandTester->getDisplay());
     }
 }
