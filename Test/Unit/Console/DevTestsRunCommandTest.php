@@ -14,7 +14,9 @@ namespace CleatSquad\ParallelTestsPlus\Test\Unit\Console;
 use CleatSquad\ParallelTestsPlus\Console\DevTestsRunCommand;
 use CleatSquad\ParallelTestsPlus\Test\Unit\Fixture\FakeDbIsolationManager;
 use CleatSquad\ParallelTestsPlus\Test\Unit\Fixture\FakeProcessRunner;
+use Magento\Developer\Console\Command\DevTestsRunCommand as OriginalCommand;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 use Symfony\Component\Console\Tester\CommandTester;
 
 /**
@@ -270,5 +272,39 @@ class DevTestsRunCommandTest extends TestCase
 
         $this->assertFalse($dbIsolationManager->prepared);
         $this->assertFalse($dbIsolationManager->cleanedUp);
+    }
+
+    public function testTestSuiteMappingIsMirroredFromTheCoreCommandRatherThanDuplicated()
+    {
+        $command = new DevTestsRunCommand(new FakeProcessRunner(), new FakeDbIsolationManager());
+        // configure() runs parent::configure() (which populates the core's own private
+        // $commands/$types via its setupTestInfo()) before mirroring them onto this instance.
+        (new CommandTester($command))->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'bad']);
+
+        $coreCommands = $this->readCoreProperty($command, 'commands');
+        $coreTypes = $this->readCoreProperty($command, 'types');
+        $ownCommands = $this->readOwnProperty($command, 'commands');
+        $ownTypes = $this->readOwnProperty($command, 'types');
+
+        $this->assertSame(
+            $coreCommands,
+            $ownCommands,
+            'The command must mirror the core suite mapping, not a hand-copied duplicate'
+        );
+        $this->assertSame($coreTypes, $ownTypes);
+    }
+
+    private function readCoreProperty(DevTestsRunCommand $command, string $propertyName): array
+    {
+        $property = new ReflectionProperty(OriginalCommand::class, $propertyName);
+        $property->setAccessible(true);
+        return $property->getValue($command);
+    }
+
+    private function readOwnProperty(DevTestsRunCommand $command, string $propertyName): array
+    {
+        $property = new ReflectionProperty(DevTestsRunCommand::class, $propertyName);
+        $property->setAccessible(true);
+        return $property->getValue($command);
     }
 }
