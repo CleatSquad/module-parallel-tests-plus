@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace CleatSquad\ParallelTestsPlus\Console;
 
+use CleatSquad\ParallelTestsPlus\Model\PassthruProcessRunner;
+use CleatSquad\ParallelTestsPlus\Model\ProcessRunnerInterface;
 use Magento\Developer\Console\Command\DevTestsRunCommand as OriginalCommand;
 use Magento\Framework\Console\Cli;
 use Symfony\Component\Console\Input\InputInterface;
@@ -45,6 +47,18 @@ class DevTestsRunCommand extends OriginalCommand
      * input runner parameter
      */
     public const INPUT_ARG_RUNNER = 'runner';
+
+    private ProcessRunnerInterface $processRunner;
+
+    /**
+     * @param ProcessRunnerInterface|null $processRunner
+     * @param string|null $name
+     */
+    public function __construct(?ProcessRunnerInterface $processRunner = null, ?string $name = null)
+    {
+        $this->processRunner = $processRunner ?? new PassthruProcessRunner();
+        parent::__construct($name);
+    }
 
     /**
      * {@inheritdoc}
@@ -103,7 +117,6 @@ class DevTestsRunCommand extends OriginalCommand
                 $failures[] = 'missing directory: ' . $dir;
                 continue;
             }
-            chdir($dirName);
             // Build ParaTest command
             $command = sprintf(
                 '%s %s/%s/bin/paratest --runner %s --processes %d',
@@ -125,9 +138,7 @@ class DevTestsRunCommand extends OriginalCommand
             // dev:tests:run: it is meant to carry multiple shell tokens (e.g. "--filter=Foo bar.php"),
             // so escaping the whole string would break that. This command is a local dev CLI tool
             // invoked directly by the developer, not fed untrusted input from a remote caller.
-            // passthru() call have to be here.
-            // phpcs:ignore Magento2.Security.InsecureFunction
-            passthru($command, $returnVal);
+            $returnVal = $this->processRunner->run($command, $dirName);
             if ($returnVal !== 0) {
                 $failures[] = $command;
             }
