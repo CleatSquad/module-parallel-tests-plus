@@ -110,22 +110,40 @@ bin/magento dev:tests:run static -c" --filter=MyTest"
 bin/magento dev:tests:run integration --processes 2 -c" testsuite/Magento/Catalog/Model/ResourceModel/Category/CollectionTest.php"
 ```
 
----
+### Isolate the database for parallel integration tests
 
-## ⚠️ Known limitation: integration tests and database isolation
+```
+bin/magento dev:tests:run integration --processes=4 --isolate-db
+```
 
 Magento's `dev/tests/integration` suite is built around a **single shared
 database** (see `install-config-mysql.php`), global transactions and
-synchronous fixture loading/cleanup. This module does not provision an
-isolated database per ParaTest worker, so running `integration` or
-`integration-all` with `--processes` greater than 1 can produce deadlocks,
-ID collisions and flaky, non-reproducible failures.
+synchronous fixture loading/cleanup. Running it with `--processes` greater
+than 1 without isolation can produce deadlocks, ID collisions and flaky,
+non-reproducible failures.
 
-**Recommendation:** keep `--processes=1` (the default) for `integration` and
-`integration-all` unless your environment provisions a separate database
-schema per worker (e.g. by mapping ParaTest's `TEST_TOKEN` to distinct
-`install-config-mysql.php` databases). Parallelism is safe for `unit` and
-`static`, which do not share mutable state.
+`--isolate-db` avoids this by, for each worker:
+
+1. Provisioning one database named `<db-name>_<worker>` (e.g.
+   `magento_integration_tests_1`, `_2`, ...) via
+   `CREATE DATABASE IF NOT EXISTS` — **existing databases are never modified
+   or dropped**.
+2. Backing up `install-config-mysql.php` and rewriting it to resolve
+   `db-name` from ParaTest's per-worker `TEST_TOKEN` environment variable.
+   Magento's own integration bootstrap then installs and owns each database
+   independently, exactly as it already does for the single shared one.
+3. Restoring the original `install-config-mysql.php` once the run finishes
+   (or fails) via the backup.
+
+Requirements: `--processes > 1`, an existing `install-config-mysql.php`
+(without it there is nothing to isolate — the flag is silently ignored),
+and a MySQL user allowed to `CREATE DATABASE`. If provisioning fails (e.g.
+unreachable host), the run aborts **before** touching
+`install-config-mysql.php`, so nothing is left in a partial state.
+
+`--isolate-db` is only applied to `integration`/`integration-all`; it is a
+no-op for `unit`, `static` and other types, which don't share mutable state
+and are already safe to parallelize.
 
 ---
 
