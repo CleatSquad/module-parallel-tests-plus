@@ -108,7 +108,14 @@ bin/magento dev:tests:run static --runner=WrapperRunner
 ```
 bin/magento dev:tests:run static -c" --filter=MyTest"
 bin/magento dev:tests:run integration --processes 2 -c" testsuite/Magento/Catalog/Model/ResourceModel/Category/CollectionTest.php"
+bin/magento dev:tests:run static -c" --filter=\"Test::testMethod with data (1)\""
 ```
+
+`--arguments` is split into tokens honoring quotes (so a quoted value can
+contain spaces, as in the last example above) and the resulting ParaTest
+command is executed directly as an argv array - never through a shell. Shell
+metacharacters (`;`, `|`, `` ` ``, `$(...)`, ...) inside an argument are
+always treated as literal text, never interpreted.
 
 ### Isolate the database for parallel integration tests
 
@@ -122,24 +129,35 @@ synchronous fixture loading/cleanup. Running it with `--processes` greater
 than 1 without isolation can produce deadlocks, ID collisions and flaky,
 non-reproducible failures.
 
-`--isolate-db` avoids this by, for each worker:
+`--isolate-db` avoids this **without ever modifying** `install-config-mysql.php`:
 
-1. Provisioning one database named `<db-name>_<worker>` (e.g.
+1. It provisions one database named `<db-name>_<worker>` (e.g.
    `magento_integration_tests_1`, `_2`, ...) via
    `CREATE DATABASE IF NOT EXISTS` — **existing databases are never modified
    or dropped**.
-2. Backing up `install-config-mysql.php` and rewriting it to resolve
-   `db-name` from ParaTest's per-worker `TEST_TOKEN` environment variable.
-   Magento's own integration bootstrap then installs and owns each database
-   independently, exactly as it already does for the single shared one.
-3. Restoring the original `install-config-mysql.php` once the run finishes
-   (or fails) via the backup.
+2. It writes one `install-config-mysql_<worker>.php` per worker (a plain
+   copy of the base config with `db-name` suffixed) plus a small bootstrap
+   wrapper, all under a directory unique to this run
+   (`dev/tests/integration/.parallel-tests-plus-runs/<runId>/`). The
+   original `install-config-mysql.php` is only ever read, never written to.
+3. ParaTest is invoked with `--bootstrap` pointing at that wrapper, which
+   resolves each worker's config file from ParaTest's per-worker
+   `TEST_TOKEN` environment variable before delegating to Magento's real
+   `dev/tests/integration/framework/bootstrap.php`. Magento's own bootstrap
+   then installs and owns each database independently, exactly as it
+   already does for the single shared one.
+4. The run's directory is removed once the run finishes.
+
+Because every artifact is additive and scoped to a single, uniquely-named
+run directory, two `--isolate-db` runs (two CI jobs, two terminals) never
+collide, and an interrupted run (`SIGKILL`, OOM, `docker stop`) leaves only
+an inert leftover directory — never a shared config file stuck in a
+half-rewritten state blocking subsequent runs.
 
 Requirements: `--processes > 1`, an existing `install-config-mysql.php`
 (without it there is nothing to isolate — the flag is silently ignored),
 and a MySQL user allowed to `CREATE DATABASE`. If provisioning fails (e.g.
-unreachable host), the run aborts **before** touching
-`install-config-mysql.php`, so nothing is left in a partial state.
+unreachable host), the run aborts **before** any file is written.
 
 `--isolate-db` is only applied to `integration`/`integration-all`; it is a
 no-op for `unit`, `static` and other types, which don't share mutable state

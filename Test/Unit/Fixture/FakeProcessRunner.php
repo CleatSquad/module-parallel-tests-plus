@@ -19,7 +19,7 @@ use CleatSquad\ParallelTestsPlus\Model\ProcessRunnerInterface;
 class FakeProcessRunner implements ProcessRunnerInterface
 {
     /**
-     * @var array<int, array{command: string, workingDirectory: string}>
+     * @var array<int, array{command: string[], workingDirectory: string}>
      */
     public array $calls = [];
 
@@ -30,7 +30,7 @@ class FakeProcessRunner implements ProcessRunnerInterface
     /**
      * @inheritdoc
      */
-    public function run(string $command, string $workingDirectory): int
+    public function run(array $command, string $workingDirectory): int
     {
         $this->calls[] = ['command' => $command, 'workingDirectory' => $workingDirectory];
         return $this->exitCode;

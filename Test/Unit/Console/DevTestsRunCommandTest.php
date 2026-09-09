@@ -68,34 +68,26 @@ class DevTestsRunCommandTest extends TestCase
 
     public function testProcessesOption()
     {
-        [$commandTester] = $this->createCommandTester(0);
+        [$commandTester, $processRunner] = $this->createCommandTester(0);
 
         $commandTester->execute([
             DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
             '--' . DevTestsRunCommand::INPUT_ARG_PROCESSES => '8',
         ]);
 
-        $this->assertStringContainsString(
-            '--processes 8',
-            $commandTester->getDisplay(),
-            'Parallel process count must be injected'
-        );
+        $this->assertContainsCommandTokens(['--processes', '8'], $processRunner);
     }
 
     public function testRunnerOption()
     {
-        [$commandTester] = $this->createCommandTester(0);
+        [$commandTester, $processRunner] = $this->createCommandTester(0);
 
         $commandTester->execute([
             DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
             '--' .  DevTestsRunCommand::INPUT_ARG_RUNNER  => 'WrapperRunner'
         ]);
 
-        $this->assertStringContainsString(
-            '--runner \'WrapperRunner\'',
-            $commandTester->getDisplay(),
-            'Runner option must be passed to ParaTest'
-        );
+        $this->assertContainsCommandTokens(['--runner', 'WrapperRunner'], $processRunner);
     }
 
     public function testPassArgumentsToPHPUnitNegative()
@@ -136,28 +128,44 @@ class DevTestsRunCommandTest extends TestCase
 
     public function testDefaultRunnerIsWrapperRunner()
     {
-        [$commandTester] = $this->createCommandTester(0);
+        [$commandTester, $processRunner] = $this->createCommandTester(0);
         $commandTester->execute([
             DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
         ]);
-        $this->assertStringContainsString(
-            "--runner 'WrapperRunner'",
-            $commandTester->getDisplay()
-        );
+        $this->assertContainsCommandTokens(['--runner', 'WrapperRunner'], $processRunner);
     }
 
     public function testProcessesCannotBeBelowOne()
     {
-        [$commandTester] = $this->createCommandTester(0);
+        [$commandTester, $processRunner] = $this->createCommandTester(0);
 
         $commandTester->execute([
             DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
             '--' . DevTestsRunCommand::INPUT_ARG_PROCESSES => '0',
         ]);
 
-        $this->assertStringContainsString(
-            '--processes 1',
-            $commandTester->getDisplay()
+        $this->assertContainsCommandTokens(['--processes', '1'], $processRunner);
+    }
+
+    /**
+     * Assert that some call recorded by $processRunner contains $tokens as a contiguous,
+     * ordered sub-sequence of its argv command array.
+     */
+    private function assertContainsCommandTokens(array $tokens, FakeProcessRunner $processRunner): void
+    {
+        $tokenCount = count($tokens);
+        foreach ($processRunner->calls as $call) {
+            $command = $call['command'];
+            for ($i = 0, $max = count($command) - $tokenCount; $i <= $max; $i++) {
+                if (array_slice($command, $i, $tokenCount) === $tokens) {
+                    $this->addToAssertionCount(1);
+                    return;
+                }
+            }
+        }
+        $this->fail(
+            'Expected argv tokens ' . implode(' ', $tokens) . ' not found in any recorded command: '
+            . json_encode(array_column($processRunner->calls, 'command'))
         );
     }
 
@@ -191,7 +199,8 @@ class DevTestsRunCommandTest extends TestCase
 
         $this->assertNotEmpty($processRunner->calls, 'The command must delegate execution to the ProcessRunnerInterface');
         foreach ($processRunner->calls as $call) {
-            $this->assertStringContainsString('bin/paratest', $call['command']);
+            $this->assertIsArray($call['command'], 'The command must be an argv array, not a shell string');
+            $this->assertStringContainsString('bin/paratest', implode(' ', $call['command']));
             $this->assertDirectoryExists($call['workingDirectory']);
         }
     }
@@ -279,7 +288,11 @@ class DevTestsRunCommandTest extends TestCase
 
     public function testTestSuiteMappingIsMirroredFromTheCoreCommandRatherThanDuplicated()
     {
-        $command = new DevTestsRunCommand(new FakeProcessRunner(), new FakeDbIsolationManager());
+        $command = new DevTestsRunCommand(
+            new FakeProcessRunner(),
+            new FakeDbIsolationManager(),
+            new FakeParatestCompatibilityChecker()
+        );
         // configure() runs parent::configure() (which populates the core's own private
         // $commands/$types via its setupTestInfo()) before mirroring them onto this instance.
         (new CommandTester($command))->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'bad']);

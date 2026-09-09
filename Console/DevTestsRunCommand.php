@@ -12,12 +12,9 @@ declare(strict_types=1);
 namespace CleatSquad\ParallelTestsPlus\Console;
 
 use CleatSquad\ParallelTestsPlus\Model\DbIsolation\DbIsolationManagerInterface;
-use CleatSquad\ParallelTestsPlus\Model\DbIsolation\IntegrationDbIsolationManager;
-use CleatSquad\ParallelTestsPlus\Model\DbIsolation\PdoDatabaseProvisioner;
-use CleatSquad\ParallelTestsPlus\Model\ParatestCompatibilityChecker;
 use CleatSquad\ParallelTestsPlus\Model\ParatestCompatibilityCheckerInterface;
-use CleatSquad\ParallelTestsPlus\Model\PassthruProcessRunner;
 use CleatSquad\ParallelTestsPlus\Model\ProcessRunnerInterface;
+use CleatSquad\ParallelTestsPlus\Model\ShellArgumentTokenizer;
 use Magento\Developer\Console\Command\DevTestsRunCommand as OriginalCommand;
 use Magento\Framework\Console\Cli;
 use ReflectionException;
@@ -121,23 +118,42 @@ class DevTestsRunCommand extends OriginalCommand
 
     private ParatestCompatibilityCheckerInterface $compatibilityChecker;
 
+    private ShellArgumentTokenizer $argumentTokenizer;
+
     /**
-     * @param ProcessRunnerInterface|null $processRunner
-     * @param DbIsolationManagerInterface|null $dbIsolationManager
-     * @param ParatestCompatibilityCheckerInterface|null $compatibilityChecker
-     * @param string|null $name
+     * Set by {@see mirrorCoreTestInfo()} if it had to fall back to a static, potentially stale
+     * copy of the core's test suite mapping. Surfaced as a loud warning in execute() instead of
+     * silently running with data that may no longer match the installed Magento version.
+     */
+    private ?string $fallbackTestInfoReason = null;
+
+    /**
+     * All three collaborators are required (no nullable-with-default-new fallback): Magento's
+     * ObjectManager only resolves a constructor parameter through its <preference> configuration
+     * when the parameter is required (see Magento\Framework\ObjectManager\Factory\AbstractFactory
+     * ::getResolvedArgument() - a parameter with a literal default, even `null`, is treated as
+     * "not required" and the default is used as-is, bypassing DI entirely). A nullable/optional
+     * typed parameter here would silently make every <preference> declared for these interfaces
+     * in di.xml dead code for any project trying to override them.
+     *
+     * @param ProcessRunnerInterface $processRunner
+     * @param DbIsolationManagerInterface $dbIsolationManager
+     * @param ParatestCompatibilityCheckerInterface $compatibilityChecker
+     * @param string|null $name Symfony Command's own name override - not a DI-resolved service.
      */
     public function __construct(
-        ?ProcessRunnerInterface $processRunner = null,
-        ?DbIsolationManagerInterface $dbIsolationManager = null,
-        ?ParatestCompatibilityCheckerInterface $compatibilityChecker = null,
+        ProcessRunnerInterface $processRunner,
+        DbIsolationManagerInterface $dbIsolationManager,
+        ParatestCompatibilityCheckerInterface $compatibilityChecker,
         ?string $name = null
     ) {
-        $this->processRunner = $processRunner ?? new PassthruProcessRunner();
-        $this->dbIsolationManager = $dbIsolationManager ?? new IntegrationDbIsolationManager(
-            new PdoDatabaseProvisioner()
-        );
-        $this->compatibilityChecker = $compatibilityChecker ?? new ParatestCompatibilityChecker();
+        $this->processRunner = $processRunner;
+        $this->dbIsolationManager = $dbIsolationManager;
+        $this->compatibilityChecker = $compatibilityChecker;
+        // A stateless, pure text-splitting helper, not a pluggable service - no DI preference
+        // concern applies to it (see the constructor doc above re: why the other three are not
+        // instantiated this way).
+        $this->argumentTokenizer = new ShellArgumentTokenizer();
         parent::__construct($name);
     }
 
@@ -196,6 +212,15 @@ class DevTestsRunCommand extends OriginalCommand
             return Cli::RETURN_FAILURE;
         }
 
+        if ($this->fallbackTestInfoReason !== null) {
+            $output->writeln(sprintf(
+                '<error>Warning: could not read the core test suite mapping (%s). Falling back to a '
+                . 'static copy that may not include suites added by your installed Magento version - '
+                . 'please report this as a compatibility issue.</error>',
+                $this->fallbackTestInfoReason
+            ));
+        }
+
         $compatibilityWarning = $this->compatibilityChecker->check();
         if ($compatibilityWarning !== null) {
             $output->writeln('<comment>Warning: ' . $compatibilityWarning . '</comment>');
@@ -216,6 +241,7 @@ class DevTestsRunCommand extends OriginalCommand
             ));
             $this->dbIsolationManager->prepare($configPath, $processes);
         }
+        $bootstrapOverride = $dbIsolationActive ? $this->dbIsolationManager->getBootstrapOverridePath() : null;
 
         try {
             foreach ($runCommands as $key) {
@@ -226,30 +252,30 @@ class DevTestsRunCommand extends OriginalCommand
                     $failures[] = 'missing directory: ' . $dir;
                     continue;
                 }
-                // Build ParaTest command
-                $command = sprintf(
-                    '%s %s/%s/bin/paratest --runner %s --processes %d',
+                // Build the ParaTest command as an argv array - it is executed directly (never
+                // through a shell), so shell metacharacters in --arguments are never interpreted.
+                $command = [
                     PHP_BINARY,
-                    BP,
-                    $vendorDir,
-                    escapeshellarg($runner),
-                    $processes
-                );
+                    BP . '/' . $vendorDir . '/bin/paratest',
+                    '--runner',
+                    $runner,
+                    '--processes',
+                    (string)$processes,
+                ];
+                if ($bootstrapOverride !== null && $this->dbIsolationManager->isApplicable([$key], $processes)) {
+                    $command[] = '--bootstrap=' . $bootstrapOverride;
+                }
                 if ($options) {
-                    $command .= ' ' . $options;
+                    $command = array_merge($command, $this->argumentTokenizer->tokenize($options));
                 }
                 $commandArguments = $input->getOption(self::INPUT_OPT_COMMAND_ARGUMENTS);
                 if (!empty($commandArguments)) {
-                    $command .= ' ' . $commandArguments;
+                    $command = array_merge($command, $this->argumentTokenizer->tokenize($commandArguments));
                 }
                 $this->logCommand($output, $dirName, $command);
-                // $commandArguments is passed through unescaped, same as Magento's native
-                // dev:tests:run: it is meant to carry multiple shell tokens (e.g. "--filter=Foo bar.php"),
-                // so escaping the whole string would break that. This command is a local dev CLI tool
-                // invoked directly by the developer, not fed untrusted input from a remote caller.
                 $returnVal = $this->processRunner->run($command, $dirName);
                 if ($returnVal !== 0) {
-                    $failures[] = $command;
+                    $failures[] = $this->formatCommandForDisplay($command);
                 }
             }
         } finally {
@@ -262,11 +288,24 @@ class DevTestsRunCommand extends OriginalCommand
 
     /**
      * Display formatted command block.
+     *
+     * @param string[] $command
      */
-    private function logCommand(OutputInterface $output, string $dirName, string $command): void
+    private function logCommand(OutputInterface $output, string $dirName, array $command): void
     {
-        $message = $dirName . '> ' . $command;
+        $message = $dirName . '> ' . $this->formatCommandForDisplay($command);
         $output->writeln(['', str_pad("---- {$message} ", 70, '-'), '']);
+    }
+
+    /**
+     * Render an argv array as a shell-quoted string, for display only - the command itself is
+     * always executed as an argv array, never through a shell.
+     *
+     * @param string[] $command
+     */
+    private function formatCommandForDisplay(array $command): string
+    {
+        return implode(' ', array_map('escapeshellarg', $command));
     }
 
     /**
@@ -304,9 +343,10 @@ class DevTestsRunCommand extends OriginalCommand
         try {
             $this->commands = $this->readCoreProperty('commands');
             $this->types = $this->readCoreProperty('types');
-        } catch (ReflectionException) {
+        } catch (ReflectionException $exception) {
             $this->commands = self::FALLBACK_COMMANDS;
             $this->types = self::FALLBACK_TYPES;
+            $this->fallbackTestInfoReason = $exception->getMessage();
         }
     }
 
