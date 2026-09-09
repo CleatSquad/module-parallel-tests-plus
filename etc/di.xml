@@ -18,4 +18,6 @@
                 type="CleatSquad\ParallelTestsPlus\Model\DbIsolation\PdoDatabaseProvisioner"/>
     <preference for="CleatSquad\ParallelTestsPlus\Model\DbIsolation\DbIsolationManagerInterface"
                 type="CleatSquad\ParallelTestsPlus\Model\DbIsolation\IntegrationDbIsolationManager"/>
+    <preference for="CleatSquad\ParallelTestsPlus\Model\ParatestCompatibilityCheckerInterface"
+                type="CleatSquad\ParallelTestsPlus\Model\ParatestCompatibilityChecker"/>
 </config>
