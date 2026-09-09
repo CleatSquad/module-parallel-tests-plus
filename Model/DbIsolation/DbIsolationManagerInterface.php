@@ -12,8 +12,8 @@ declare(strict_types=1);
 namespace CleatSquad\ParallelTestsPlus\Model\DbIsolation;
 
 /**
- * Provisions one isolated database per ParaTest worker for the integration suite,
- * and restores the original Magento test configuration afterwards.
+ * Provisions one isolated database per ParaTest worker for the integration suite, without ever
+ * mutating Magento's shared install-config-mysql.php.
  */
 interface DbIsolationManagerInterface
 {
@@ -25,14 +25,24 @@ interface DbIsolationManagerInterface
     public function isApplicable(array $runCommandKeys, int $processes): bool;
 
     /**
-     * Provision one database per worker and point install-config-mysql.php at the
-     * worker-specific database, keyed by ParaTest's TEST_TOKEN env var.
+     * Provision one database per worker and generate the run-scoped, additive artifacts (config
+     * files, bootstrap wrapper) {@see getBootstrapOverridePath()} points to. Never modifies
+     * $baseConfigPath itself.
      */
-    public function prepare(string $configPath, int $processes): void;
+    public function prepare(string $baseConfigPath, int $processes): void;
 
     /**
-     * Restore install-config-mysql.php to its state before {@see prepare()}. No-op if
-     * prepare() was never called or already cleaned up.
+     * Path to pass as ParaTest/PHPUnit's --bootstrap option so each worker resolves its own
+     * database from ParaTest's TEST_TOKEN env var, or null if prepare() wasn't applicable (e.g.
+     * $baseConfigPath didn't exist).
+     */
+    public function getBootstrapOverridePath(): ?string;
+
+    /**
+     * Remove the run-scoped artifacts created by {@see prepare()}. No-op if prepare() was never
+     * called, not applicable, or already cleaned up. Safe to skip entirely (e.g. the process was
+     * killed): leftover artifacts are inert and never read by Magento outside of a run that is
+     * explicitly pointed at them via --bootstrap.
      */
     public function cleanup(): void;
 }

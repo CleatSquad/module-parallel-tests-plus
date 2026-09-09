@@ -51,6 +51,14 @@ class FakeDbIsolationManager implements DbIsolationManagerInterface
     /**
      * @inheritdoc
      */
+    public function getBootstrapOverridePath(): ?string
+    {
+        return $this->prepared ? '/fake/bootstrap.php' : null;
+    }
+
+    /**
+     * @inheritdoc
+     */
     public function cleanup(): void
     {
         $this->cleanedUp = true;

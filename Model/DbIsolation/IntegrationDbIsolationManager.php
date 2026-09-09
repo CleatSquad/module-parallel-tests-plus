@@ -16,23 +16,35 @@ use RuntimeException;
 /**
  * @inheritdoc
  *
- * Magento's integration test bootstrap installs a fresh application into whatever
- * database install-config-mysql.php points to, the first time it runs against it.
- * This manager exploits that: it provisions one empty database per worker
- * ("<db-name>_<worker>") and rewrites install-config-mysql.php so each worker
- * resolves its own database from ParaTest's TEST_TOKEN env var. Magento's own
- * bootstrap then installs and owns each database independently - no shared state.
+ * Magento's integration test bootstrap installs a fresh application into whatever database
+ * install-config-mysql.php points to, the first time it runs against it, and resolves that file's
+ * path from the TESTS_INSTALL_CONFIG_FILE setting (a PHP constant Magento's own
+ * dev/tests/integration/framework/bootstrap.php reads via Magento\TestFramework\Bootstrap\Settings)
+ * - relative to the dev/tests/integration directory.
+ *
+ * This manager exploits both facts without ever touching install-config-mysql.php itself:
+ * - it provisions one empty database per worker ("<db-name>_<worker>");
+ * - it writes one install-config-mysql_<worker>.php per worker (a plain copy of the base config
+ *   with db-name suffixed) plus a small bootstrap wrapper, all under a directory unique to this
+ *   run (dev/tests/integration/.parallel-tests-plus-runs/<runId>/);
+ * - that wrapper defines TESTS_INSTALL_CONFIG_FILE from ParaTest's per-worker TEST_TOKEN env var
+ *   before requiring the real bootstrap.php, so each worker's Magento bootstrap installs into its
+ *   own database - the same mechanism Magento uses for the single shared database today, just
+ *   pointed at a worker-specific file instead of the canonical one.
+ *
+ * Every artifact is additive and run-scoped: nothing shared is ever modified, so there is no
+ * backup/restore, no race with a concurrent run, and an interrupted run (SIGKILL, OOM) leaves only
+ * an inert leftover directory - never a corrupted shared file blocking subsequent runs.
  */
 class IntegrationDbIsolationManager implements DbIsolationManagerInterface
 {
     private const TOKEN_ENV_VAR = 'TEST_TOKEN';
-    private const BACKUP_SUFFIX = '.parallel-tests-plus.bak';
+    private const RUNS_DIRECTORY = '.parallel-tests-plus-runs';
     private const ISOLATED_TYPES = ['integration', 'integration-integrity'];
 
-    /**
-     * @var array{configPath: string, backupPath: string}|null
-     */
-    private ?array $activeBackup = null;
+    private ?string $runDirectory = null;
+
+    private ?string $bootstrapOverridePath = null;
 
     public function __construct(private readonly DatabaseProvisionerInterface $provisioner)
     {
@@ -49,16 +61,16 @@ class IntegrationDbIsolationManager implements DbIsolationManagerInterface
     /**
      * @inheritdoc
      */
-    public function prepare(string $configPath, int $processes): void
+    public function prepare(string $baseConfigPath, int $processes): void
     {
-        if (!is_file($configPath)) {
+        if (!is_file($baseConfigPath)) {
             // No install-config-mysql.php: the integration suite runs against an
             // already-installed application, there is nothing for us to isolate.
             return;
         }
 
-        $baseConfig = require $configPath;
-        $baseDbName = $baseConfig['db-name'] ?? null;
+        $baseConfig = require $baseConfigPath;
+        $baseDbName = is_array($baseConfig) ? ($baseConfig['db-name'] ?? null) : null;
         if (!is_array($baseConfig) || !$baseDbName) {
             return;
         }
@@ -75,19 +87,38 @@ class IntegrationDbIsolationManager implements DbIsolationManagerInterface
             $databaseNames
         );
 
-        $backupPath = $configPath . self::BACKUP_SUFFIX;
-        if (is_file($backupPath)) {
-            throw new RuntimeException(
-                'A previous --isolate-db run left a stale backup at ' . $backupPath
-                . ' - restore it manually before running again.'
-            );
-        }
-        if (!copy($configPath, $backupPath)) {
-            throw new RuntimeException('Could not back up ' . $configPath . ' before rewriting it.');
+        $integrationDir = dirname($baseConfigPath, 2);
+        $runId = bin2hex(random_bytes(8));
+        $runDirectory = $integrationDir . '/' . self::RUNS_DIRECTORY . '/' . $runId;
+        if (!mkdir($runDirectory, 0700, true) && !is_dir($runDirectory)) {
+            throw new RuntimeException('Could not create isolation run directory: ' . $runDirectory);
         }
 
-        file_put_contents($configPath, $this->generateConfigFileContent($baseConfig, $baseDbName));
-        $this->activeBackup = ['configPath' => $configPath, 'backupPath' => $backupPath];
+        foreach ($databaseNames as $token => $databaseName) {
+            $workerConfig = $baseConfig;
+            $workerConfig['db-name'] = $databaseName;
+            file_put_contents(
+                $runDirectory . '/install-config-mysql_' . ($token + 1) . '.php',
+                "<?php\nreturn " . var_export($workerConfig, true) . ";\n"
+            );
+        }
+
+        $bootstrapPath = $runDirectory . '/bootstrap.php';
+        file_put_contents($bootstrapPath, $this->generateBootstrapWrapper(
+            self::RUNS_DIRECTORY . '/' . $runId,
+            $integrationDir . '/framework/bootstrap.php'
+        ));
+
+        $this->runDirectory = $runDirectory;
+        $this->bootstrapOverridePath = $bootstrapPath;
+    }
+
+    /**
+     * @inheritdoc
+     */
+    public function getBootstrapOverridePath(): ?string
+    {
+        return $this->bootstrapOverridePath;
     }
 
     /**
@@ -95,36 +126,48 @@ class IntegrationDbIsolationManager implements DbIsolationManagerInterface
      */
     public function cleanup(): void
     {
-        if ($this->activeBackup === null) {
+        if ($this->runDirectory === null) {
             return;
         }
-        ['configPath' => $configPath, 'backupPath' => $backupPath] = $this->activeBackup;
-        $this->activeBackup = null;
+        $runDirectory = $this->runDirectory;
+        $this->runDirectory = null;
+        $this->bootstrapOverridePath = null;
 
-        if (is_file($backupPath)) {
-            rename($backupPath, $configPath);
-        }
+        $this->removeDirectoryRecursively($runDirectory);
     }
 
-    /**
-     * @param array<string, mixed> $baseConfig
-     */
-    private function generateConfigFileContent(array $baseConfig, string $baseDbName): string
+    private function generateBootstrapWrapper(string $relativeRunDirectory, string $realBootstrapPath): string
     {
         return "<?php\n\n"
             . "/**\n"
-            . " * Generated by CleatSquad_ParallelTestsPlus (--isolate-db).\n"
-            . " * The original file is restored automatically after the run; if a previous\n"
-            . " * run was interrupted, restore it manually from " . basename($baseDbName) . self::BACKUP_SUFFIX . ".\n"
+            . " * Generated by CleatSquad_ParallelTestsPlus (--isolate-db) for one test run.\n"
+            . " * Safe to delete - it is additive and run-scoped, never referenced outside a run\n"
+            . " * explicitly pointed at it via --bootstrap.\n"
             . " */\n"
-            . 'return (static function (): array {' . "\n"
-            . '    $config = ' . var_export($baseConfig, true) . ";\n"
-            . '    $token = getenv(' . var_export(self::TOKEN_ENV_VAR, true) . ");\n"
-            . "    if (\$token !== false && \$token !== '') {\n"
-            . '        $config[' . var_export('db-name', true) . '] = '
-                . var_export($baseDbName, true) . " . '_' . \$token;\n"
-            . "    }\n"
-            . "    return \$config;\n"
-            . '})();' . "\n";
+            . '$token = getenv(' . var_export(self::TOKEN_ENV_VAR, true) . ");\n"
+            . "\$suffix = (\$token !== false && \$token !== '') ? \$token : '1';\n"
+            . 'define(\'TESTS_INSTALL_CONFIG_FILE\', '
+                . var_export($relativeRunDirectory, true) . " . '/install-config-mysql_' . \$suffix . '.php');\n"
+            . 'require ' . var_export($realBootstrapPath, true) . ";\n";
+    }
+
+    private function removeDirectoryRecursively(string $directory): void
+    {
+        if (!is_dir($directory)) {
+            return;
+        }
+        $items = scandir($directory);
+        foreach ($items as $item) {
+            if ($item === '.' || $item === '..') {
+                continue;
+            }
+            $path = $directory . '/' . $item;
+            if (is_dir($path)) {
+                $this->removeDirectoryRecursively($path);
+            } else {
+                unlink($path);
+            }
+        }
+        rmdir($directory);
     }
 }
