@@ -112,6 +112,23 @@ bin/magento dev:tests:run integration --processes 2 -c" testsuite/Magento/Catalo
 
 ---
 
+## ⚠️ Known limitation: integration tests and database isolation
+
+Magento's `dev/tests/integration` suite is built around a **single shared
+database** (see `install-config-mysql.php`), global transactions and
+synchronous fixture loading/cleanup. This module does not provision an
+isolated database per ParaTest worker, so running `integration` or
+`integration-all` with `--processes` greater than 1 can produce deadlocks,
+ID collisions and flaky, non-reproducible failures.
+
+**Recommendation:** keep `--processes=1` (the default) for `integration` and
+`integration-all` unless your environment provisions a separate database
+schema per worker (e.g. by mapping ParaTest's `TEST_TOKEN` to distinct
+`install-config-mysql.php` databases). Parallelism is safe for `unit` and
+`static`, which do not share mutable state.
+
+---
+
 ## 🤝 Support & Contributions
 
 Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).

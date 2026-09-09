@@ -12,40 +12,33 @@ declare(strict_types=1);
 namespace CleatSquad\ParallelTestsPlus\Test\Unit\Console;
 
 use CleatSquad\ParallelTestsPlus\Console\DevTestsRunCommand;
+use CleatSquad\ParallelTestsPlus\Test\Unit\Fixture\FakeProcessRunner;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Tester\CommandTester;
-
-require_once __DIR__ . '/../_files/mock_passthru.php';
 
 /**
  * Tests for the ParallelTestsPlus DevTestsRunCommand override.
  */
 class DevTestsRunCommandTest extends TestCase
 {
-    /**
-     * @var DevTestsRunCommand
-     */
-    private DevTestsRunCommand $command;
-
-    protected function setUp(): void
+    private function createCommandTester(int $processExitCode = 0): array
     {
-        $this->command = new DevTestsRunCommand();
+        $processRunner = new FakeProcessRunner($processExitCode);
+        $command = new DevTestsRunCommand($processRunner);
+
+        return [new CommandTester($command), $processRunner];
     }
 
     public function testInvalidTestType()
     {
-        $commandTester = new CommandTester($this->command);
+        [$commandTester] = $this->createCommandTester();
         $commandTester->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'bad']);
         $this->assertStringContainsString('Invalid type: "bad"', $commandTester->getDisplay());
     }
 
     public function testParaTestCommandIsGenerated()
     {
-        // Fake global passthru override
-        global $devTestsRunCommandTestResult;
-        $devTestsRunCommandTestResult = 0;
-
-        $commandTester = new CommandTester($this->command);
+        [$commandTester] = $this->createCommandTester(0);
         $commandTester->execute(
             [
                 DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
@@ -66,10 +59,7 @@ class DevTestsRunCommandTest extends TestCase
 
     public function testProcessesOption()
     {
-        global $devTestsRunCommandTestResult;
-        $devTestsRunCommandTestResult = 0;
-
-        $commandTester = new CommandTester($this->command);
+        [$commandTester] = $this->createCommandTester(0);
 
         $commandTester->execute([
             DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
@@ -85,10 +75,7 @@ class DevTestsRunCommandTest extends TestCase
 
     public function testRunnerOption()
     {
-        global $devTestsRunCommandTestResult;
-        $devTestsRunCommandTestResult = 0;
-
-        $commandTester = new CommandTester($this->command);
+        [$commandTester] = $this->createCommandTester(0);
 
         $commandTester->execute([
             DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
@@ -104,10 +91,8 @@ class DevTestsRunCommandTest extends TestCase
 
     public function testPassArgumentsToPHPUnitNegative()
     {
-        global $devTestsRunCommandTestResult;
-        $devTestsRunCommandTestResult = 255;
+        [$commandTester] = $this->createCommandTester(255);
 
-        $commandTester = new CommandTester($this->command);
         $commandTester->execute(
             [
                 DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
@@ -128,13 +113,10 @@ class DevTestsRunCommandTest extends TestCase
 
     public function testCommandDirectoryLogging()
     {
-        global $devTestsRunCommandTestResult;
-        $devTestsRunCommandTestResult = 0;
+        [$commandTester] = $this->createCommandTester(0);
+        $commandTester->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'unit']);
 
-        $tester = new CommandTester($this->command);
-        $tester->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'unit']);
-
-        $output = $tester->getDisplay();
+        $output = $commandTester->getDisplay();
 
         $this->assertMatchesRegularExpression(
             '#/dev/tests/.+?>#',
@@ -145,49 +127,42 @@ class DevTestsRunCommandTest extends TestCase
 
     public function testDefaultRunnerIsWrapperRunner()
     {
-        global $devTestsRunCommandTestResult;
-        $devTestsRunCommandTestResult = 0;
-        $tester = new CommandTester($this->command);
-        $tester->execute([
+        [$commandTester] = $this->createCommandTester(0);
+        $commandTester->execute([
             DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
         ]);
         $this->assertStringContainsString(
             "--runner 'WrapperRunner'",
-            $tester->getDisplay()
+            $commandTester->getDisplay()
         );
     }
 
     public function testProcessesCannotBeBelowOne()
     {
-        global $devTestsRunCommandTestResult;
-        $devTestsRunCommandTestResult = 0;
+        [$commandTester] = $this->createCommandTester(0);
 
-        $tester = new CommandTester($this->command);
-
-        $tester->execute([
+        $commandTester->execute([
             DevTestsRunCommand::INPUT_ARG_TYPE => 'unit',
             '--' . DevTestsRunCommand::INPUT_ARG_PROCESSES => '0',
         ]);
 
         $this->assertStringContainsString(
             '--processes 1',
-            $tester->getDisplay()
+            $commandTester->getDisplay()
         );
     }
 
     public function testMissingTestDirectoryIsReportedAsFailure()
     {
-        global $devTestsRunCommandTestResult;
-        $devTestsRunCommandTestResult = 0;
+        [$commandTester] = $this->createCommandTester(0);
 
         $dir = BP . '/dev/tests/unit';
         rename($dir, $dir . '.bak');
 
         try {
-            $tester = new CommandTester($this->command);
-            $tester->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'unit']);
+            $commandTester->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'unit']);
 
-            $output = $tester->getDisplay();
+            $output = $commandTester->getDisplay();
             $this->assertStringContainsString(
                 'Test directory not found',
                 $output,
@@ -196,6 +171,19 @@ class DevTestsRunCommandTest extends TestCase
             $this->assertStringContainsString('FAILED - ', $output);
         } finally {
             rename($dir . '.bak', $dir);
+        }
+    }
+
+    public function testDelegatesExecutionToProcessRunner()
+    {
+        [$commandTester, $processRunner] = $this->createCommandTester(0);
+
+        $commandTester->execute([DevTestsRunCommand::INPUT_ARG_TYPE => 'unit']);
+
+        $this->assertNotEmpty($processRunner->calls, 'The command must delegate execution to the ProcessRunnerInterface');
+        foreach ($processRunner->calls as $call) {
+            $this->assertStringContainsString('bin/paratest', $call['command']);
+            $this->assertDirectoryExists($call['workingDirectory']);
         }
     }
 }
