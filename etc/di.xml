@@ -12,4 +12,12 @@
         xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
     <preference for="Magento\Developer\Console\Command\DevTestsRunCommand"
                 type="CleatSquad\ParallelTestsPlus\Console\DevTestsRunCommand"/>
+    <preference for="CleatSquad\ParallelTestsPlus\Model\ProcessRunnerInterface"
+                type="CleatSquad\ParallelTestsPlus\Model\SymfonyProcessRunner"/>
+    <preference for="CleatSquad\ParallelTestsPlus\Model\DbIsolation\DatabaseProvisionerInterface"
+                type="CleatSquad\ParallelTestsPlus\Model\DbIsolation\PdoDatabaseProvisioner"/>
+    <preference for="CleatSquad\ParallelTestsPlus\Model\DbIsolation\DbIsolationManagerInterface"
+                type="CleatSquad\ParallelTestsPlus\Model\DbIsolation\IntegrationDbIsolationManager"/>
+    <preference for="CleatSquad\ParallelTestsPlus\Model\ParatestCompatibilityCheckerInterface"
+                type="CleatSquad\ParallelTestsPlus\Model\ParatestCompatibilityChecker"/>
 </config>
